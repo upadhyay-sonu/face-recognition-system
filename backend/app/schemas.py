@@ -42,6 +42,15 @@ class UserLogin(BaseModel):
     password: str
 
 
+class FaceLoginRequest(BaseModel):
+    """Face recognition login request model."""
+    image: Optional[str] = None  # Base64 encoded image (preferred)
+    image_data: Optional[str] = None  # Base64 encoded image (fallback)
+    
+    class Config:
+        allow_population_by_field_name = True
+
+
 class TokenResponse(BaseModel):
     """Token response model."""
     access_token: str

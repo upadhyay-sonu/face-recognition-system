@@ -10,10 +10,11 @@ import { setUser } from './redux/slices/authSlice';
 import { authService } from './services/api';
 
 // Pages
-import LoginPage from './pages/LoginPage';
+import EnhancedLoginPage from './pages/EnhancedLoginPage';
 import AdminDashboard from './pages/admin/AdminDashboard';
 import TeacherDashboard from './pages/teacher/TeacherDashboard';
 import StudentDashboard from './pages/student/StudentDashboard';
+import TeacherAttendance from './pages/TeacherAttendance';
 import FaceRegistration from './pages/student/FaceRegistration';
 import AttendanceSession from './pages/teacher/AttendanceSession';
 import LiveAttendance from './pages/teacher/LiveAttendance';
@@ -44,7 +45,16 @@ function App() {
           {/* Public Routes */}
           <Route
             path="/login"
-            element={!isAuthenticated ? <LoginPage /> : <Navigate to="/" />}
+            element={!isAuthenticated ? <EnhancedLoginPage /> : <Navigate to="/" />}
+          />
+
+          <Route
+            path="/attendance/:courseId"
+            element={
+              <PrivateRoute allowedRoles={['teacher']}>
+                <TeacherAttendance />
+              </PrivateRoute>
+            }
           />
 
           {/* Protected Routes */}

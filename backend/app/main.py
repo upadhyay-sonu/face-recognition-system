@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 
 from app.config import get_settings
 from app.database import connect_to_db, close_db, get_db, get_collection
-from app.routes import auth, users, faces, attendance, courses, analytics, timetable, notifications, recognition
+from app.routes import auth, users, faces, attendance, courses, analytics, timetable, notifications, recognition, face_auth
 
 # Configure logging
 logging.basicConfig(
@@ -166,6 +166,12 @@ app.include_router(
     recognition.router,
     prefix="/api/recognition",
     tags=["Real-time Recognition"]
+)
+
+app.include_router(
+    face_auth.router,
+    prefix="/api/auth",
+    tags=["Face Authentication"]
 )
 
 

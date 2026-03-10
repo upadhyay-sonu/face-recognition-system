@@ -44,6 +44,12 @@ api.interceptors.response.use(
 export const authService = {
   register: (userData) => api.post('/auth/register', userData),
   login: (credentials) => api.post('/auth/login', credentials),
+  faceLogin: (imageData) => {
+    // Send base64 image for face recognition login
+    return api.post('/auth/face-login', {
+      image: imageData
+    });
+  },
   logout: () => api.post('/auth/logout'),
   getCurrentUser: () => api.get('/auth/me'),
 };
@@ -83,8 +89,15 @@ export const attendanceService = {
     api.post(`/attendance/end-session/${sessionId}`),
   markAttendance: (attendanceData) =>
     api.post('/attendance/mark', attendanceData),
+  markAttendanceByFace: (sessionId, imageData, confidenceThreshold = 0.6) =>
+    api.post(`/attendance/mark-by-face/${sessionId}`, imageData, {
+      params: { confidence_threshold: confidenceThreshold },
+      headers: { 'Content-Type': 'application/octet-stream' },
+    }),
   getSessionReport: (sessionId) =>
     api.get(`/attendance/session/${sessionId}`),
+  getLiveSessionStatus: (sessionId) =>
+    api.get(`/attendance/session/${sessionId}/live`),
   getStudentAttendance: (studentId, courseId) =>
     api.get(`/attendance/report/student/${studentId}`, {
       params: { course_id: courseId },

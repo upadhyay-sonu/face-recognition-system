@@ -282,7 +282,11 @@ class FaceRecognizer:
         threshold: float = 0.6
     ) -> Optional[Dict]:
         """
-        Find matching student from database using face embedding.
+        Find matching student/user from database using face embedding.
+        
+        Searches both:
+        1. face_embeddings collection (legacy)
+        2. users collection (new registration)
         
         Args:
             embedding (List[float]): Face embedding vector
@@ -297,12 +301,11 @@ class FaceRecognizer:
             embedding_array = np.array(embedding)
             db = get_db()
             
-            # Get all stored embeddings
-            stored_embeddings = list(db.face_embeddings.find({}))
-            
             best_match = None
             best_similarity = 0.0
             
+            # Search in legacy face_embeddings collection
+            stored_embeddings = list(db.face_embeddings.find({}))
             for stored_emb in stored_embeddings:
                 stored_vector = np.array(stored_emb["embedding"])
                 
@@ -314,7 +317,29 @@ class FaceRecognizer:
                     best_similarity = similarity
                     best_match = {
                         "student_id": str(stored_emb["student_id"]),
-                        "similarity": similarity
+                        "user_id": str(stored_emb["student_id"]),
+                        "similarity": similarity,
+                        "source": "face_embeddings"
+                    }
+            
+            # Search in users collection (new registrations)
+            users = list(db.users.find({"face_embeddings": {"$exists": True}}))
+            for user in users:
+                stored_vector = np.array(user["face_embeddings"])
+                
+                # Calculate similarity
+                similarity = self.cosine_similarity(embedding_array, stored_vector)
+                
+                # Check if this is the best match and above threshold
+                if similarity > best_similarity and similarity >= threshold:
+                    best_similarity = similarity
+                    best_match = {
+                        "user_id": str(user["_id"]),
+                        "student_id": str(user["_id"]),
+                        "name": user.get("name", ""),
+                        "email": user.get("email", ""),
+                        "similarity": similarity,
+                        "source": "users"
                     }
             
             return best_match

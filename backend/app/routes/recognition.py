@@ -4,18 +4,235 @@ Handles image frame processing, embedding generation, and recognition.
 """
 
 from fastapi import APIRouter, HTTPException, status, File, UploadFile, Form
+from pydantic import BaseModel
 from bson import ObjectId
 from datetime import datetime, timedelta
 import logging
 import base64
-from typing import Optional
+from typing import Optional, List
 import numpy as np
+import json
 
 from app.database import get_db
 from app.ai_engine.face_recognizer import face_recognizer
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+
+# Request/Response Models
+class RecognizeBase64Request(BaseModel):
+    image_data: str
+    session_id: str
+    threshold: float = 0.6
+
+
+class RecognitionResponse(BaseModel):
+    success: bool
+    matched: bool = False
+    student_id: Optional[str] = None
+    student_name: Optional[str] = None
+    confidence: Optional[float] = None
+    message: str = ""
+    timestamp: Optional[str] = None
+
+
+@router.post("/recognize-base64", response_model=RecognitionResponse)
+async def recognize_from_base64(request: RecognizeBase64Request):
+    """
+    Real-time face recognition from base64 encoded image.
+    This is the main endpoint for live camera feeds.
+    
+    Args:
+        request: Base64 image data, session ID, and threshold
+        
+    Returns:
+        RecognitionResponse: Recognition result
+    """
+    db = get_db()
+    
+    try:
+        # Validate session
+        try:
+            session_obj_id = ObjectId(request.session_id)
+        except Exception:
+            logger.error(f"Invalid session ID: {request.session_id}")
+            return RecognitionResponse(
+                success=False,
+                matched=False,
+                message="Invalid session ID"
+            )
+        
+        session = db.class_sessions.find_one({"_id": session_obj_id})
+        if not session or session["status"] != "active":
+            logger.warning(f"Session not found or inactive: {request.session_id}")
+            return RecognitionResponse(
+                success=False,
+                matched=False,
+                message="Session not found or inactive"
+            )
+        
+        # Decode base64 image
+        try:
+            # Handle data URL format
+            if request.image_data.startswith('data:image'):
+                image_data = request.image_data.split(',')[1]
+            else:
+                image_data = request.image_data
+            
+            image_bytes = base64.b64decode(image_data)
+            
+            from PIL import Image
+            from io import BytesIO
+            
+            img = Image.open(BytesIO(image_bytes))
+            img_array = np.array(img)
+            
+            # Convert RGBA to RGB if needed
+            if len(img_array.shape) == 3 and img_array.shape[2] == 4:
+                img_array = img_array[:, :, :3]
+            
+        except Exception as e:
+            logger.error(f"Image decoding error: {e}")
+            return RecognitionResponse(
+                success=False,
+                matched=False,
+                message="Failed to decode image"
+            )
+        
+        # Detect faces
+        try:
+            faces = face_recognizer.detect_faces(img_array)
+        except Exception as e:
+            logger.error(f"Face detection error: {e}")
+            return RecognitionResponse(
+                success=False,
+                matched=False,
+                message="Face detection failed"
+            )
+        
+        if not faces:
+            logger.debug("No faces detected in image")
+            return RecognitionResponse(
+                success=True,
+                matched=False,
+                message="No face detected"
+            )
+        
+        # Process first detected face (main face in frame)
+        face_image, box, confidence = faces[0]
+        
+        try:
+            # Generate embedding
+            embedding = face_recognizer.generate_embedding(face_image)
+            
+            if embedding is None:
+                logger.warning("Failed to generate embedding")
+                return RecognitionResponse(
+                    success=True,
+                    matched=False,
+                    message="No valid face detected"
+                )
+            
+            # Find matching student
+            match = face_recognizer.find_matching_student(
+                embedding=embedding.tolist(),
+                threshold=request.threshold
+            )
+            
+            if not match:
+                logger.debug(f"No matching student found (threshold: {request.threshold})")
+                return RecognitionResponse(
+                    success=True,
+                    matched=False,
+                    message="Face not recognized"
+                )
+            
+            # Get student info
+            student_id = ObjectId(match["student_id"])
+            student = db.students.find_one({"_id": student_id})
+            
+            if not student:
+                logger.warning(f"Student record not found: {student_id}")
+                return RecognitionResponse(
+                    success=True,
+                    matched=False,
+                    message="Student not found in database"
+                )
+            
+            # Check for duplicate attendance
+            existing = db.attendance.find_one({
+                "student_id": student_id,
+                "session_id": session_obj_id
+            })
+            
+            if existing:
+                logger.info(f"Student {student_id} already marked for this session")
+                return RecognitionResponse(
+                    success=True,
+                    matched=True,
+                    student_id=str(student_id),
+                    student_name=f"{student.get('first_name', '')} {student.get('last_name', '')}",
+                    confidence=float(match["similarity"]),
+                    message="Already marked"
+                )
+            
+            # Determine status (present or late)
+            session_start = session["start_time"]
+            current_time = datetime.now()
+            grace_period = timedelta(minutes=10)
+            status_val = "late" if (current_time - session_start) > grace_period else "present"
+            
+            # Create attendance record
+            attendance_record = {
+                "_id": ObjectId(),
+                "student_id": student_id,
+                "session_id": session_obj_id,
+                "status": status_val,
+                "timestamp": current_time,
+                "confidence_score": float(match["similarity"]),
+                "detected_box": box.tolist() if hasattr(box, 'tolist') else list(box),
+                "created_at": datetime.now()
+            }
+            
+            try:
+                db.attendance.insert_one(attendance_record)
+                logger.info(f"Attendance marked for student {student_id}: {status_val}")
+            except Exception as e:
+                logger.error(f"Failed to save attendance: {e}")
+                return RecognitionResponse(
+                    success=False,
+                    matched=True,
+                    student_id=str(student_id),
+                    student_name=f"{student.get('first_name', '')} {student.get('last_name', '')}",
+                    message="Failed to mark attendance"
+                )
+            
+            return RecognitionResponse(
+                success=True,
+                matched=True,
+                student_id=str(student_id),
+                student_name=f"{student.get('first_name', '')} {student.get('last_name', '')}",
+                confidence=float(match["similarity"]),
+                message=f"Marked {status_val}",
+                timestamp=current_time.isoformat()
+            )
+        
+        except Exception as e:
+            logger.error(f"Recognition processing error: {e}", exc_info=True)
+            return RecognitionResponse(
+                success=False,
+                matched=False,
+                message=f"Recognition error: {str(e)}"
+            )
+    
+    except Exception as e:
+        logger.error(f"Unexpected error in recognize-base64: {e}", exc_info=True)
+        return RecognitionResponse(
+            success=False,
+            matched=False,
+            message="Internal server error"
+        )
 
 
 @router.post("/recognize-image")

@@ -8,6 +8,7 @@ from bson import ObjectId
 from datetime import datetime, timedelta
 from typing import List, Optional
 import logging
+import json
 
 from app.schemas import (
     ClassSessionCreate, ClassSessionResponse, AttendanceStatus,
@@ -16,6 +17,7 @@ from app.schemas import (
     AttendanceReportSummary
 )
 from app.database import get_db
+from app.ai_engine.face_recognizer import face_recognizer
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -453,4 +455,244 @@ async def get_course_attendance_report(course_id: str, start_date: Optional[date
         "course_id": str(course_obj_id),
         "total_sessions": len(sessions),
         "student_statistics": student_stats
+    }
+
+
+# ============ FACE RECOGNITION BASED ATTENDANCE ============
+
+@router.post("/mark-by-face/{session_id}")
+async def mark_attendance_by_face(session_id: str, image_data: str, confidence_threshold: float = 0.6):
+    """
+    Mark attendance using face recognition from camera frame.
+    
+    Flow:
+    1. Receive base64 encoded camera frame
+    2. Detect face(s) in frame
+    3. Generate embeddings for detected faces
+    4. Match against student database
+    5. Mark attendance for matched students
+    6. Prevent duplicate attendance
+    
+    Args:
+        session_id (str): Active session ID
+        image_data (str): Base64 encoded camera frame
+        confidence_threshold (float): Minimum similarity threshold (0-1)
+        
+    Returns:
+        dict: List of recognized students and their attendance status
+        
+    Raises:
+        HTTPException: If session invalid or marking fails
+    """
+    db = get_db()
+    
+    try:
+        session_obj_id = ObjectId(session_id)
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid session ID"
+        )
+    
+    # Verify session is active
+    session = db.class_sessions.find_one({"_id": session_obj_id})
+    if not session:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Session not found"
+        )
+    
+    if session["status"] != "active":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Session is not active"
+        )
+    
+    # Decode image
+    img_array = face_recognizer.decode_base64_image(image_data)
+    if img_array is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Failed to decode image"
+        )
+    
+    # Detect all faces in frame
+    faces = face_recognizer.detect_faces(img_array)
+    if not faces:
+        return {
+            "session_id": session_id,
+            "timestamp": datetime.now(),
+            "recognized_students": [],
+            "message": "No faces detected in frame"
+        }
+    
+    recognized_students = []
+    current_time = datetime.now()
+    grace_period = timedelta(minutes=10)
+    
+    # Process each detected face
+    for face_image, box, face_confidence in faces:
+        try:
+            # Generate embedding for this face
+            embedding = face_recognizer.generate_embedding(face_image)
+            if embedding is None:
+                logger.warning("Failed to generate embedding for detected face")
+                continue
+            
+            # Find matching student
+            match = face_recognizer.find_matching_student(
+                embedding=embedding.tolist(),
+                threshold=confidence_threshold
+            )
+            
+            if not match:
+                # Unknown face
+                logger.info("Unknown face detected")
+                recognized_students.append({
+                    "student_id": None,
+                    "name": "Unknown",
+                    "status": "unknown",
+                    "confidence_score": 0.0,
+                    "timestamp": current_time
+                })
+                continue
+            
+            student_id = ObjectId(match["student_id"])
+            confidence_score = float(match["similarity"])
+            
+            # Check for duplicate attendance
+            existing = db.attendance.find_one({
+                "student_id": student_id,
+                "session_id": session_obj_id
+            })
+            
+            if existing:
+                # Already marked
+                student = db.students.find_one({"_id": student_id})
+                user = db.users.find_one({"_id": student["user_id"]}) if student else None
+                
+                recognized_students.append({
+                    "student_id": str(student_id),
+                    "name": f"{user['first_name']} {user['last_name']}" if user else "Unknown",
+                    "status": existing["status"],
+                    "confidence_score": confidence_score,
+                    "timestamp": existing["timestamp"],
+                    "duplicate": True
+                })
+                continue
+            
+            # Determine status (present or late)
+            session_start = session["start_time"]
+            status_val = "late" if (current_time - session_start) > grace_period else "present"
+            
+            # Mark attendance
+            attendance_record = {
+                "_id": ObjectId(),
+                "student_id": student_id,
+                "session_id": session_obj_id,
+                "status": status_val,
+                "timestamp": current_time,
+                "confidence_score": confidence_score,
+                "face_detected": True,
+                "created_at": datetime.now()
+            }
+            
+            db.attendance.insert_one(attendance_record)
+            
+            # Get student info
+            student = db.students.find_one({"_id": student_id})
+            user = db.users.find_one({"_id": student["user_id"]}) if student else None
+            
+            recognized_students.append({
+                "student_id": str(student_id),
+                "name": f"{user['first_name']} {user['last_name']}" if user else "Unknown",
+                "status": status_val,
+                "confidence_score": confidence_score,
+                "timestamp": current_time
+            })
+            
+            logger.info(f"Attendance marked for {student_id}: {status_val}")
+        
+        except Exception as e:
+            logger.error(f"Error processing face: {e}")
+            continue
+    
+    return {
+        "session_id": session_id,
+        "timestamp": current_time,
+        "recognized_students": recognized_students,
+        "total_faces": len(faces),
+        "total_recognized": len([s for s in recognized_students if s.get("student_id")])
+    }
+
+
+@router.get("/session/{session_id}/live")
+async def get_live_session_status(session_id: str):
+    """
+    Get live attendance status for active session.
+    Used for real-time dashboard during attendance marking.
+    
+    Args:
+        session_id (str): Session ID
+        
+    Returns:
+        dict: Live attendance status with recognized students
+    """
+    db = get_db()
+    
+    try:
+        session_obj_id = ObjectId(session_id)
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid session ID"
+        )
+    
+    session = db.class_sessions.find_one({"_id": session_obj_id})
+    if not session:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Session not found"
+        )
+    
+    # Get attendance records for this session
+    attendance_records = list(db.attendance.find({"session_id": session_obj_id}))
+    
+    # Get enrolled students
+    enrollments = list(db.enrollments.find({"course_id": session["course_id"]}))
+    total_enrolled = len(enrollments)
+    
+    # Count statuses
+    present_count = sum(1 for r in attendance_records if r["status"] == "present")
+    late_count = sum(1 for r in attendance_records if r["status"] == "late")
+    absent_count = sum(1 for r in attendance_records if r["status"] == "absent")
+    
+    # Get recognized student details
+    recognized_students = []
+    for record in attendance_records:
+        student_id = record["student_id"]
+        student = db.students.find_one({"_id": student_id})
+        user = db.users.find_one({"_id": student["user_id"]}) if student else None
+        
+        if user:
+            recognized_students.append({
+                "student_id": str(student_id),
+                "name": f"{user['first_name']} {user['last_name']}",
+                "status": record["status"],
+                "confidence_score": record.get("confidence_score", 0),
+                "timestamp": record["timestamp"]
+            })
+    
+    return {
+        "session_id": session_id,
+        "course_id": str(session["course_id"]),
+        "status": session["status"],
+        "start_time": session["start_time"],
+        "total_enrolled": total_enrolled,
+        "present_count": present_count,
+        "late_count": late_count,
+        "absent_count": absent_count,
+        "marked_count": present_count + late_count + absent_count,
+        "pending_count": total_enrolled - (present_count + late_count + absent_count),
+        "recognized_students": recognized_students
     }

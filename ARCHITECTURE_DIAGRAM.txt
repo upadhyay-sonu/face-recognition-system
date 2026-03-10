@@ -1,0 +1,384 @@
+================================================================================
+FACE RECOGNITION AUTHENTICATION SYSTEM - ARCHITECTURE DIAGRAM
+================================================================================
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                           FRONTEND (React + Redux)                          │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                                                                             │
+│  EnhancedLoginPage.jsx                                                     │
+│  ┌──────────────────────────────────────────────────────────────┐          │
+│  │                                                              │          │
+│  │  Email Tab    │    Face Tab                                │          │
+│  │  ┌────────┐   │   ┌──────────────┐                        │          │
+│  │  │ Input  │   │   │Start Camera  │                        │          │
+│  │  │ Login  │   │   └──────┬───────┘                        │          │
+│  │  │        │   │          │                                │          │
+│  │  │ Submit │   │   CameraLogin.jsx                        │          │
+│  │  │   ↓    │   │   ┌─────────────────────────────────┐   │          │
+│  │  └────┬───┘   │   │ ┌──────────────┐               │   │          │
+│  │       │       │   │ │ Video Stream │ (Every 1.5s) │   │          │
+│  │       ↓       │   │ ├──────────────┤               │   │          │
+│  │  API Call     │   │ │ Frame Capture│→ Base64 JPEG │   │          │
+│  │  (password)   │   │ ├──────────────┤      │        │   │          │
+│  │       │       │   │ │ Send API Call├──────┼────────┼─→ authService│          │
+│  │       ↓       │   │ │(auto, repeat)│      │        │   │faceLogin()│
+│  │   Response    │   │ ├──────────────┤      │        │   │          │
+│  │   {token}     │   │ │ Verify Frame │◄─────┘        │   │          │
+│  │       │       │   │ │ Not Duplicate│               │   │          │
+│  │       ↓       │   │ └──────────────┘               │   │          │
+│  │  Store Token  │   │                                 │   │          │
+│  │  localStorage │   └─────────────────────────────────┘   │          │
+│  │  Redux Store  │          ↓ (on success)                 │          │
+│  │       │       │   handleFaceLoginSuccess()              │          │
+│  │       ↓       │   ┌──────────────────────────────┐      │          │
+│  │   Redirect    │   │ Extract Token & User Data    │      │          │
+│  │  /dashboard   │   │ localStorage.setItem(...)    │      │          │
+│  │               │   │ dispatch(loginSuccess)       │      │          │
+│  │               │   │ setTimeout(1500) →redirect   │      │          │
+│  │               │   └──────────────────────────────┘      │          │
+│  │               │                                         │          │
+│  └──────────────────────────────────────────────────────────┘          │
+│                                                                         │
+└─────────────────────────────────────────────────────────────────────────────┘
+                                    ↕
+                                    │
+                          (API Service Layer)
+                                    │
+                                    ↕
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                         BACKEND (FastAPI + MongoDB)                         │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                                                                             │
+│  POST /api/auth/face-login                                                │
+│  ┌──────────────────────────────────────────────────────────────┐          │
+│  │                                                              │          │
+│  │  1. Request Handler (auth.py)                              │          │
+│  │     ├─ Receive: {image_data: "base64_image"}              │          │
+│  │     └─ Log: "Face login attempt"                           │          │
+│  │          ↓                                                  │          │
+│  │  2. Image Decode (face_recognizer.py)                      │          │
+│  │     ├─ decode_base64_image()                               │          │
+│  │     ├─ Remove data: URL prefix                             │          │
+│  │     ├─ Convert to numpy array                              │          │
+│  │     └─ Validate: RGB format, size check                    │          │
+│  │          ↓                                                  │          │
+│  │  3. Face Detection (MTCNN)                                 │          │
+│  │     ├─ detect_faces()                                      │          │
+│  │     ├─ Convert image to tensor                             │          │
+│  │     ├─ MTCNN.detect() → get bounding boxes                │          │
+│  │     ├─ Extract face images from bounding boxes            │          │
+│  │     └─ Return: List[(face_img, box, confidence)]           │          │
+│  │          ↓                                                  │          │
+│  │  4. Validation                                             │          │
+│  │     ├─ if len(faces) == 0 → 400 "No face detected"        │          │
+│  │     ├─ if len(faces) > 1  → 400 "Multiple faces"          │          │
+│  │     └─ if confidence < 0.5 → 400 "Low confidence"         │          │
+│  │          ↓                                                  │          │
+│  │  5. Embedding Generation (FaceNet)                         │          │
+│  │     ├─ generate_embedding()                                │          │
+│  │     ├─ Preprocess face (normalize, resize to 160×160)      │          │
+│  │     ├─ FaceNet inference → 512-dim vector                  │          │
+│  │     └─ Return: np.array([512])                             │          │
+│  │          ↓                                                  │          │
+│  │  6. Student Matching (MongoDB)                             │          │
+│  │     ├─ find_matching_student()                             │          │
+│  │     ├─ Query: db.face_embeddings.find({})                  │          │
+│  │     ├─ For each stored embedding:                          │          │
+│  │     │   └─ Calculate cosine_similarity()                   │          │
+│  │     ├─ Find best match (similarity ≥ 0.6)                  │          │
+│  │     └─ Return: {student_id, similarity}                    │          │
+│  │          ↓                                                  │          │
+│  │  7. Validation (DB Check)                                  │          │
+│  │     ├─ if no match → 401 "Face not recognized"            │          │
+│  │     ├─ Get student record                                  │          │
+│  │     ├─ Get user record                                     │          │
+│  │     └─ if user not active → 403 "Account inactive"        │          │
+│  │          ↓                                                  │          │
+│  │  8. JWT Token Generation (auth.py)                         │          │
+│  │     ├─ create_access_token()                               │          │
+│  │     ├─ Payload: {sub: user_id, role: role, exp: ...}      │          │
+│  │     ├─ Sign with HS256 + JWT_SECRET                        │          │
+│  │     └─ Return: signed JWT token                            │          │
+│  │          ↓                                                  │          │
+│  │  9. Login Log (MongoDB)                                    │          │
+│  │     ├─ db.login_logs.insert_one({                          │          │
+│  │     │   user_id, login_method, confidence, timestamp       │          │
+│  │     └─ })                                                   │          │
+│  │          ↓                                                  │          │
+│  │  10. Attendance Auto-Marking (MongoDB)                     │          │
+│  │      ├─ Query: db.enrollments.find({student_id})           │          │
+│  │      ├─ For each course enrollment:                        │          │
+│  │      │   ├─ Find active session: db.class_sessions(...)    │          │
+│  │      │   ├─ Check duplicate: db.attendance.find_one(...)   │          │
+│  │      │   ├─ Calculate status (present/late)                │          │
+│  │      │   └─ db.attendance.insert_one({                     │          │
+│  │      │       student_id, session_id, status,               │          │
+│  │      │       confidence_score, login_method, timestamp      │          │
+│  │      │     })                                               │          │
+│  │      └─ Log: "Attendance marked"                           │          │
+│  │          ↓                                                  │          │
+│  │  11. Response                                              │          │
+│  │      ├─ HTTP 200 OK                                        │          │
+│  │      └─ Body: {                                            │          │
+│  │          "access_token": "eyJ...",                         │          │
+│  │          "token": "eyJ...",                                │          │
+│  │          "token_type": "bearer",                           │          │
+│  │          "user_id": "507f...",                             │          │
+│  │          "student_id": "507f...",                          │          │
+│  │          "name": "John Doe",                               │          │
+│  │          "email": "john@university.edu",                   │          │
+│  │          "role": "student",                                │          │
+│  │          "login_method": "face",                           │          │
+│  │          "confidence": 0.92,                               │          │
+│  │          "message": "Face recognized!"                     │          │
+│  │        }                                                    │          │
+│  │                                                              │          │
+│  └──────────────────────────────────────────────────────────────┘          │
+│                                                                             │
+└─────────────────────────────────────────────────────────────────────────────┘
+                                    ↕
+                                    │
+                         (MongoDB Database Layer)
+                                    │
+                                    ↕
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                         MONGODB COLLECTIONS                                 │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                                                                             │
+│  face_embeddings (READ during login)                                       │
+│  ┌─────────────────────────────────────────┐                              │
+│  │ {                                       │                              │
+│  │   "_id": ObjectId,                      │                              │
+│  │   "student_id": ObjectId,               │ ← Used for matching          │
+│  │   "embedding": [float×512],             │   (cosine similarity)        │
+│  │   "image_count": 5,                     │                              │
+│  │   "created_at": ISODate                 │                              │
+│  │ }                                       │                              │
+│  └─────────────────────────────────────────┘                              │
+│                          ↓                                                  │
+│                  Query & Compare                                            │
+│                  Embeddings                                                │
+│                          ↓                                                  │
+│  users (READ during login)                                                │
+│  ┌─────────────────────────────────────────┐                              │
+│  │ {                                       │                              │
+│  │   "_id": ObjectId,                      │                              │
+│  │   "email": "john@university.edu",       │ ← Get user details           │
+│  │   "first_name": "John",                 │                              │
+│  │   "last_name": "Doe",                   │                              │
+│  │   "role": "student",                    │                              │
+│  │   "is_active": true,                    │                              │
+│  │   "password_hash": "bcrypt(...)"        │                              │
+│  │ }                                       │                              │
+│  └─────────────────────────────────────────┘                              │
+│                          ↓                                                  │
+│                  Get user details                                           │
+│                  Check is_active                                           │
+│                          ↓                                                  │
+│  students (READ during login & attendance)                                 │
+│  ┌─────────────────────────────────────────┐                              │
+│  │ {                                       │                              │
+│  │   "_id": ObjectId,                      │                              │
+│  │   "user_id": ObjectId,                  │ ← Get student details        │
+│  │   "enrollment_number": "ST102",         │                              │
+│  │   "batch": "2024",                      │                              │
+│  │   "department": "CSE"                   │                              │
+│  │ }                                       │                              │
+│  └─────────────────────────────────────────┘                              │
+│                          ↓                                                  │
+│                  Get student details                                        │
+│                  Find enrollments                                           │
+│                          ↓                                                  │
+│  enrollments (READ during attendance)                                       │
+│  ┌─────────────────────────────────────────┐                              │
+│  │ {                                       │                              │
+│  │   "_id": ObjectId,                      │                              │
+│  │   "student_id": ObjectId,               │ ← Find courses               │
+│  │   "course_id": ObjectId,                │   for attendance             │
+│  │   "enrolled_at": ISODate                │                              │
+│  │ }                                       │                              │
+│  └─────────────────────────────────────────┘                              │
+│                          ↓                                                  │
+│                  Find active sessions                                       │
+│                  for enrolled courses                                       │
+│                          ↓                                                  │
+│  class_sessions (READ during attendance)                                    │
+│  ┌─────────────────────────────────────────┐                              │
+│  │ {                                       │                              │
+│  │   "_id": ObjectId,                      │                              │
+│  │   "course_id": ObjectId,                │ ← Find active sessions       │
+│  │   "teacher_id": ObjectId,               │   (status: "active")         │
+│  │   "status": "active|pending|completed", │                              │
+│  │   "start_time": ISODate,                │                              │
+│  │   "end_time": ISODate                   │                              │
+│  │ }                                       │                              │
+│  └─────────────────────────────────────────┘                              │
+│                          ↓                                                  │
+│                  Check for duplicate                                        │
+│                  Calculate status                                           │
+│                          ↓                                                  │
+│  attendance (WRITE new record)                                             │
+│  ┌─────────────────────────────────────────┐                              │
+│  │ {                                       │                              │
+│  │   "_id": ObjectId,                      │ ← AUTO-INSERTED              │
+│  │   "student_id": ObjectId,               │   during face login          │
+│  │   "session_id": ObjectId,               │                              │
+│  │   "course_id": ObjectId,                │                              │
+│  │   "status": "present|late|absent",      │                              │
+│  │   "timestamp": ISODate,                 │                              │
+│  │   "confidence_score": 0.92,             │                              │
+│  │   "login_method": "face_recognition",   │                              │
+│  │   "created_at": ISODate                 │                              │
+│  │ }                                       │                              │
+│  └─────────────────────────────────────────┘                              │
+│                          ↓                                                  │
+│  login_logs (WRITE new record)                                             │
+│  ┌─────────────────────────────────────────┐                              │
+│  │ {                                       │                              │
+│  │   "_id": ObjectId,                      │ ← AUTO-INSERTED              │
+│  │   "user_id": ObjectId,                  │   during face login          │
+│  │   "login_method": "face_recognition",   │                              │
+│  │   "confidence_score": 0.92,             │                              │
+│  │   "timestamp": ISODate,                 │                              │
+│  │   "success": true                       │                              │
+│  │ }                                       │                              │
+│  └─────────────────────────────────────────┘                              │
+│                                                                             │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+
+SEQUENCE FLOW (Timing)
+================================================================================
+
+Timeline                 Frontend                  Backend                 DB
+────────────────────────────────────────────────────────────────────────────
+  0s      User opens login page
+  1s      Clicks "📷 Face" tab
+  2s      Clicks "Start Camera"
+  3s      Camera activates
+              ↓
+  4s      Frame captured → base64
+              │
+              ├─ Duplicate check
+              │
+  5s      ├─ API POST /auth/face-login
+              │           ├─ Decode image
+              │           ├─ Detect faces (MTCNN)  ←─ ~500ms
+  6s      │           ├─ Generate embedding      ←─ ~500ms
+              │           │
+  6.5s    │           ├─ Query face_embeddings  ←─ <100ms
+              │           ├─ Calculate similarity
+              │           ├─ Find best match
+              │           │
+  6.6s    │           ├─ Get user/student data   ←─ <100ms
+              │           ├─ Generate JWT token
+              │           ├─ Create login log      ←─ <100ms
+              │           │
+  6.7s    │           ├─ Find enrollments        ←─ <100ms
+              │           ├─ Find active sessions
+              │           ├─ Create attendance     ←─ <100ms
+              │           │
+  6.8s    │           └─ Return 200 OK
+              │
+  7s      ← Response received
+              ├─ Extract token
+              ├─ Store localStorage
+              ├─ Dispatch Redux
+              │
+  8.5s    └─ setTimeout(1500)
+              └─ navigate('/dashboard')
+  9s      Dashboard loads
+  10s     User fully authenticated
+
+
+KEY COMPONENTS
+================================================================================
+
+Frontend:
+  • EnhancedLoginPage.jsx  - Main login UI
+  • CameraLogin.jsx        - Camera capture & frame processing
+  • authService.faceLogin()- API call wrapper
+  • handleFaceLoginSuccess() - Token storage & redirect
+  • Redux authSlice.js     - State management
+
+Backend:
+  • routes/auth.py         - Face login endpoint
+  • auth.py                - JWT token generation
+  • ai_engine/
+    - face_recognizer.py   - AI models (MTCNN, FaceNet)
+  • database.py            - MongoDB connection
+
+Models:
+  • MTCNN                  - Face detection
+  • FaceNet (InceptionResnetV1) - Embedding generation
+  • Cosine Similarity      - Vector matching
+
+Database:
+  • face_embeddings        - Stored face vectors
+  • users, students        - User data
+  • enrollments            - Course enrollment
+  • class_sessions         - Active sessions
+  • attendance             - Attendance records
+  • login_logs             - Login history
+
+
+DATA STRUCTURES
+================================================================================
+
+Request:
+  {
+    "image_data": "data:image/jpeg;base64,/9j/4AAQSkZJRg..."
+  }
+
+Response (Success - 200):
+  {
+    "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+    "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+    "token_type": "bearer",
+    "user_id": "507f1f77bcf86cd799439011",
+    "student_id": "507f1f77bcf86cd799439012",
+    "name": "John Doe",
+    "email": "john@university.edu",
+    "role": "student",
+    "login_method": "face",
+    "confidence": 0.92,
+    "message": "Face recognized! Logged in successfully."
+  }
+
+Response (Error - 400/401):
+  {
+    "detail": "No face detected in image"
+  }
+
+
+SECURITY FLOW
+================================================================================
+
+1. Image Validation
+   └─ Base64 decode & format check
+
+2. Face Detection
+   └─ MTCNN confidence threshold
+
+3. Embedding Generation
+   └─ FaceNet model inference
+
+4. Similarity Matching
+   └─ Cosine similarity ≥ 0.6 threshold
+
+5. User Validation
+   └─ Account active check
+
+6. JWT Token
+   └─ HS256 signed, 24-hour expiry
+
+7. CORS Protection
+   └─ Allowed origins configuration
+
+8. Attendance Logging
+   └─ MongoDB transaction with metadata
+
+================================================================================
+END OF ARCHITECTURE DIAGRAM
+================================================================================
