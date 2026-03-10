@@ -87,12 +87,12 @@ def _create_indexes():
         db.class_sessions.create_index([("start_time", -1)])
         
         # Attendance indexes
-         db.attendance.create_index("student_id")
-         db.attendance.create_index("session_id")
-         db.attendance.create_index([("student_id", 1), ("session_id", 1)], unique=True)
-         db.attendance.create_index([("session_id", 1), ("timestamp", -1)])
-         db.attendance.create_index([("student_id", 1), ("date", 1)], unique=False)
-         db.attendance.create_index("date")
+        db.attendance.create_index("student_id")
+        db.attendance.create_index("session_id")
+        db.attendance.create_index([("student_id", 1), ("session_id", 1)], unique=True)
+        db.attendance.create_index([("session_id", 1), ("timestamp", -1)])
+        db.attendance.create_index([("student_id", 1), ("date", 1)], unique=False)
+        db.attendance.create_index("date")
         
         # Timetable indexes
         db.timetable.create_index("course_id")

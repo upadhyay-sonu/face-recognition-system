@@ -1,6 +1,6 @@
 """Routes module containing all API endpoint definitions."""
 
-from . import auth, users, faces, attendance, courses, analytics, timetable, notifications, recognition, face_auth
+from . import auth, users, faces, attendance, courses, analytics, timetable, notifications, recognition, face_auth, student_attendance
 
 __all__ = [
     'auth',
@@ -12,5 +12,6 @@ __all__ = [
     'timetable',
     'notifications',
     'recognition',
-    'face_auth'
+    'face_auth',
+    'student_attendance'
 ]

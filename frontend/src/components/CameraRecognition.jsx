@@ -1,320 +1,294 @@
 /**
- * Camera Recognition Component
- * Live camera feed with real-time face recognition
- * 
- * Features:
- * - Auto camera initialization
- * - Frame capture every 1 second
- * - Real-time face recognition
- * - Recognized students display
- * - Error handling
+ * Modern Camera Recognition Component
+ * Futuristic biometric scanner with Framer Motion animations
  */
 
 import React, { useState, useEffect, useRef } from 'react';
-import api from '../services/api';
+import { motion, AnimatePresence } from 'framer-motion';
+import recognitionService from '../services/recognitionService';
+import { AlertCircle, CheckCircle, Loader } from 'lucide-react';
 
-function CameraRecognition({ sessionId, onRecognition }) {
+function CameraRecognition({
+  sessionId,
+  onRecognition,
+  onError,
+  isActive = true,
+  threshold = 0.6,
+  captureInterval = 1000,
+}) {
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
-  
+  const shouldContinueRef = useRef(false);
   const [cameraActive, setCameraActive] = useState(false);
-  const [isRecognizing, setIsRecognizing] = useState(false);
   const [cameraError, setCameraError] = useState(null);
-  const [recognizedStudents, setRecognizedStudents] = useState([]);
-  const [stats, setStats] = useState({
-    total: 0,
-    present: 0,
-    late: 0,
-    absent: 0
-  });
+  const [recognizingStudents, setRecognizingStudents] = useState([]);
+  const [isRecognizing, setIsRecognizing] = useState(false);
+  const [lastRecognized, setLastRecognized] = useState(null);
 
-  // Initialize camera on mount
   useEffect(() => {
-    if (!sessionId) return;
-    
+    if (!isActive) return;
+
     const initCamera = async () => {
       try {
         setCameraError(null);
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            width: { ideal: 640 },
-            height: { ideal: 480 },
-            facingMode: 'user'
-          },
-          audio: false
-        });
-        
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          setCameraActive(true);
-        }
+        await recognitionService.startCamera(videoRef.current);
+        setCameraActive(true);
+        handleStartRecognition();
       } catch (error) {
-        setCameraError(`Camera Error: ${error.message}`);
-        console.error('Camera initialization failed:', error);
+        setCameraError(error.message);
+        console.error('Camera initialization error:', error);
       }
     };
 
     initCamera();
 
-    // Cleanup on unmount
     return () => {
-      if (videoRef.current && videoRef.current.srcObject) {
-        videoRef.current.srcObject.getTracks().forEach(track => track.stop());
-      }
+      shouldContinueRef.current = false;
+      recognitionService.stopCamera();
       setCameraActive(false);
     };
-  }, [sessionId]);
+  }, [isActive]);
 
-  // Capture frame from video and convert to base64
-  const captureFrame = () => {
-    if (!videoRef.current || !canvasRef.current) return null;
+  const handleRecognition = (result) => {
+    if (result.success && result.student_id) {
+      setLastRecognized(result);
 
-    const video = videoRef.current;
-    const canvas = canvasRef.current;
-    const ctx = canvas.getContext('2d');
+      setRecognizingStudents((prev) => {
+        const exists = prev.find((s) => s.student_id === result.student_id);
+        if (exists) {
+          return prev.map((s) =>
+            s.student_id === result.student_id ? result : s
+          );
+        }
+        return [result, ...prev].slice(0, 20);
+      });
 
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-
-    ctx.drawImage(video, 0, 0);
-    return canvas.toDataURL('image/jpeg');
+      if (onRecognition) {
+        onRecognition(result);
+      }
+    }
   };
 
-  // Start continuous face recognition
   const handleStartRecognition = async () => {
     if (!cameraActive || !sessionId) {
-      setCameraError('Camera not ready or session not started');
+      setCameraError('Camera not ready or session not found');
       return;
     }
 
     setIsRecognizing(true);
-    setCameraError(null);
+    shouldContinueRef.current = true;
 
     try {
-      // Continuous recognition loop
-      let shouldContinue = true;
-      
-      const recognitionLoop = setInterval(async () => {
-        if (!shouldContinue) {
-          clearInterval(recognitionLoop);
-          setIsRecognizing(false);
-          return;
-        }
-
+      while (shouldContinueRef.current && isActive) {
         try {
-          // Capture frame
-          const frameBase64 = captureFrame();
-          if (!frameBase64) return;
+          const frameBase64 = recognitionService.captureFrame(videoRef.current);
 
-          // Send to backend for recognition
-          const response = await api.post('/recognition/recognize-base64', {
-            image_data: frameBase64,
-            session_id: sessionId,
-            threshold: 0.6
-          });
+          const result = await recognitionService.recognizeFromBase64Image(
+            frameBase64,
+            sessionId,
+            threshold
+          );
 
-          const result = response.data;
+          handleRecognition(result);
 
-          // Handle successful recognition
-          if (result.success && result.matched && result.student_id) {
-            // Add to recognized list
-            setRecognizedStudents(prev => {
-              const exists = prev.find(s => s.student_id === result.student_id);
-              if (exists) {
-                return prev.map(s =>
-                  s.student_id === result.student_id
-                    ? { ...result, timestamp: new Date().toLocaleTimeString() }
-                    : s
-                );
-              }
-              return [
-                {
-                  ...result,
-                  timestamp: new Date().toLocaleTimeString()
-                },
-                ...prev
-              ].slice(0, 20); // Keep last 20
-            });
-
-            // Notify parent component
-            if (onRecognition) {
-              onRecognition(result);
-            }
-
-            // Update stats
-            if (result.message === 'Marked present' || result.message.includes('present')) {
-              setStats(prev => ({ ...prev, present: prev.present + 1 }));
-            } else if (result.message === 'Marked late' || result.message.includes('late')) {
-              setStats(prev => ({ ...prev, late: prev.late + 1 }));
-            }
-          }
+          await new Promise((resolve) =>
+            setTimeout(resolve, captureInterval)
+          );
         } catch (error) {
           console.error('Recognition error:', error);
-          // Don't stop loop on single error
+          if (onError) {
+            onError(error);
+          }
         }
-      }, 1000); // Capture every 1 second
-
-      // Stop function for cleanup
-      return () => {
-        shouldContinue = false;
-        clearInterval(recognitionLoop);
-      };
-
-    } catch (error) {
-      setCameraError(`Recognition Error: ${error.message}`);
-      console.error('Recognition loop error:', error);
+      }
+    } finally {
       setIsRecognizing(false);
     }
   };
 
-  // Stop recognition
-  const handleStopRecognition = () => {
-    setIsRecognizing(false);
-  };
-
   return (
-    <div className="w-full">
-      {/* Camera Error Alert */}
-      {cameraError && (
-        <div className="mb-4 p-4 bg-red-50 border border-red-200 rounded-lg">
-          <p className="text-red-700 text-sm font-medium">{cameraError}</p>
-        </div>
-      )}
+    <div className="space-y-6">
+      {/* Camera Feed Container */}
+      <motion.div
+        initial={{ opacity: 0, scale: 0.95 }}
+        animate={{ opacity: 1, scale: 1 }}
+        transition={{ duration: 0.5 }}
+        className="relative rounded-2xl overflow-hidden bg-black aspect-video"
+      >
+        {/* Error State */}
+        {cameraError && (
+          <div className="absolute inset-0 flex items-center justify-center bg-black z-10">
+            <div className="text-center">
+              <AlertCircle className="text-red-500 mx-auto mb-3" size={48} />
+              <p className="text-red-400 font-semibold">Camera Error</p>
+              <p className="text-red-300 text-sm mt-1">{cameraError}</p>
+            </div>
+          </div>
+        )}
 
-      {/* Camera Section */}
-      <div className="bg-white rounded-lg shadow-lg overflow-hidden mb-6">
-        {/* Camera Display */}
-        <div className="relative bg-black aspect-video w-full overflow-hidden">
-          <video
-            ref={videoRef}
-            autoPlay
-            playsInline
-            className="w-full h-full object-cover"
-            onLoadedMetadata={() => console.log('Video loaded')}
+        {/* Video Element */}
+        <video
+          ref={videoRef}
+          autoPlay
+          playsInline
+          className="w-full h-full object-cover"
+        />
+
+        {/* Scan Line Animation */}
+        {isRecognizing && (
+          <motion.div
+            animate={{ top: ['0%', '100%'] }}
+            transition={{
+              duration: 1.5,
+              repeat: Infinity,
+              ease: 'linear',
+            }}
+            className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-b from-cyan-400 via-cyan-300 to-transparent"
           />
-          
-          {/* Hidden canvas for frame capture */}
-          <canvas ref={canvasRef} style={{ display: 'none' }} />
+        )}
 
-          {/* Status Badge */}
-          <div className="absolute top-4 right-4">
-            <div className={`flex items-center gap-2 px-3 py-2 rounded-full text-white text-sm font-semibold ${
-              cameraActive ? 'bg-green-500/90' : 'bg-gray-500/90'
-            }`}>
-              <div className={`w-2 h-2 rounded-full ${cameraActive ? 'bg-white animate-pulse' : 'bg-gray-300'}`} />
-              {cameraActive ? 'Camera On' : 'Camera Off'}
-            </div>
+        {/* Scanner Frame */}
+        <div className="absolute inset-0 border-2 border-cyan-500/30 rounded-2xl pointer-events-none" />
+
+        {/* Corner Markers */}
+        {isRecognizing && (
+          <>
+            <motion.div
+              animate={{
+                opacity: [0.3, 1, 0.3],
+              }}
+              transition={{ duration: 2, repeat: Infinity }}
+              className="absolute top-4 left-4 w-6 h-6 border-t-2 border-l-2 border-cyan-400"
+            />
+            <motion.div
+              animate={{
+                opacity: [0.3, 1, 0.3],
+              }}
+              transition={{ duration: 2, repeat: Infinity, delay: 0.3 }}
+              className="absolute top-4 right-4 w-6 h-6 border-t-2 border-r-2 border-cyan-400"
+            />
+            <motion.div
+              animate={{
+                opacity: [0.3, 1, 0.3],
+              }}
+              transition={{ duration: 2, repeat: Infinity, delay: 0.6 }}
+              className="absolute bottom-4 left-4 w-6 h-6 border-b-2 border-l-2 border-cyan-400"
+            />
+            <motion.div
+              animate={{
+                opacity: [0.3, 1, 0.3],
+              }}
+              transition={{ duration: 2, repeat: Infinity, delay: 0.9 }}
+              className="absolute bottom-4 right-4 w-6 h-6 border-b-2 border-r-2 border-cyan-400"
+            />
+          </>
+        )}
+
+        {/* Status Badge */}
+        <motion.div
+          animate={{
+            scale: [1, 1.1, 1],
+          }}
+          transition={{
+            duration: 2,
+            repeat: Infinity,
+          }}
+          className="absolute top-4 left-1/2 transform -translate-x-1/2"
+        >
+          <div className="flex items-center gap-2 bg-black/60 backdrop-blur px-4 py-2 rounded-full border border-cyan-500/50">
+            <div className="w-2 h-2 bg-cyan-400 rounded-full animate-pulse" />
+            <span className="text-cyan-400 font-semibold text-sm">
+              {isRecognizing ? 'SCANNING' : 'READY'}
+            </span>
           </div>
+        </motion.div>
 
-          {/* Recognition Status */}
-          {isRecognizing && (
-            <div className="absolute bottom-4 left-4">
-              <div className="flex items-center gap-2 px-3 py-2 rounded-full bg-blue-600 text-white text-sm font-semibold">
-                <div className="animate-spin rounded-full h-4 w-4 border-2 border-white border-t-transparent" />
-                Recognizing...
+        {/* Last Recognition Indicator */}
+        <AnimatePresence>
+          {lastRecognized && (
+            <motion.div
+              initial={{ opacity: 0, scale: 0 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0 }}
+              transition={{ duration: 0.3 }}
+              className="absolute bottom-4 left-1/2 transform -translate-x-1/2"
+            >
+              <div className="flex items-center gap-2 bg-emerald-500/20 backdrop-blur border border-emerald-500/50 px-4 py-2 rounded-full">
+                <CheckCircle className="text-emerald-400" size={18} />
+                <span className="text-emerald-300 font-semibold text-sm">
+                  Recognized
+                </span>
               </div>
-            </div>
+            </motion.div>
           )}
-        </div>
+        </AnimatePresence>
 
-        {/* Controls */}
-        <div className="p-4 bg-gray-50 border-t border-gray-200">
-          <div className="flex gap-3">
-            {!isRecognizing ? (
-              <button
-                onClick={handleStartRecognition}
-                disabled={!cameraActive}
-                className={`flex-1 px-4 py-2 rounded-lg font-semibold text-white transition ${
-                  cameraActive
-                    ? 'bg-green-600 hover:bg-green-700 cursor-pointer'
-                    : 'bg-gray-400 cursor-not-allowed opacity-50'
-                }`}
-              >
-                Start Recognition
-              </button>
-            ) : (
-              <button
-                onClick={handleStopRecognition}
-                className="flex-1 px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg font-semibold transition"
-              >
-                Stop Recognition
-              </button>
-            )}
+        {/* Loading Indicator */}
+        {isRecognizing && !cameraActive && (
+          <div className="absolute inset-0 flex items-center justify-center bg-black/40 backdrop-blur">
+            <motion.div
+              animate={{ rotate: 360 }}
+              transition={{ duration: 2, repeat: Infinity, ease: 'linear' }}
+              className="w-12 h-12 border-3 border-cyan-500 border-t-transparent rounded-full"
+            />
           </div>
-        </div>
-      </div>
+        )}
+      </motion.div>
 
-      {/* Statistics Section */}
-      <div className="grid grid-cols-4 gap-3 mb-6">
-        <div className="bg-white p-4 rounded-lg shadow">
-          <p className="text-gray-600 text-sm mb-1">Total Present</p>
-          <p className="text-3xl font-bold text-green-600">{stats.present}</p>
-        </div>
-        <div className="bg-white p-4 rounded-lg shadow">
-          <p className="text-gray-600 text-sm mb-1">Late</p>
-          <p className="text-3xl font-bold text-yellow-600">{stats.late}</p>
-        </div>
-        <div className="bg-white p-4 rounded-lg shadow">
-          <p className="text-gray-600 text-sm mb-1">Recognized</p>
-          <p className="text-3xl font-bold text-blue-600">{recognizedStudents.length}</p>
-        </div>
-        <div className="bg-white p-4 rounded-lg shadow">
-          <p className="text-gray-600 text-sm mb-1">Status</p>
-          <p className="text-sm font-semibold text-gray-700">
-            {isRecognizing ? '🔴 Active' : '⚫ Inactive'}
-          </p>
-        </div>
-      </div>
+      {/* Hidden Canvas for Frame Capture */}
+      <canvas ref={canvasRef} style={{ display: 'none' }} />
 
       {/* Recognized Students List */}
-      {recognizedStudents.length > 0 && (
-        <div className="bg-white rounded-lg shadow-lg">
-          <div className="p-4 border-b border-gray-200">
-            <h3 className="text-lg font-semibold text-gray-800">Recognized Students</h3>
-          </div>
-          
-          <div className="divide-y max-h-96 overflow-y-auto">
-            {recognizedStudents.map((student, idx) => (
-              <div
-                key={idx}
-                className="p-4 flex items-center justify-between hover:bg-gray-50 transition"
-              >
-                <div className="flex-1">
-                  <p className="font-semibold text-gray-800">{student.student_name}</p>
-                  <p className="text-sm text-gray-600">ID: {student.student_id}</p>
-                  <p className="text-xs text-gray-500">{student.timestamp}</p>
-                </div>
-                
-                <div className="text-right">
-                  <span className={`px-3 py-1 rounded-full text-white text-sm font-semibold ${
-                    student.message?.includes('present')
-                      ? 'bg-green-600'
-                      : student.message?.includes('late')
-                      ? 'bg-yellow-600'
-                      : 'bg-gray-600'
-                  }`}>
-                    {student.message?.includes('present')
-                      ? 'PRESENT'
-                      : student.message?.includes('late')
-                      ? 'LATE'
-                      : 'MARKED'}
-                  </span>
-                  <p className="text-xs text-gray-600 mt-1">
-                    {(student.confidence * 100).toFixed(1)}% match
-                  </p>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
+      {recognizingStudents.length > 0 && (
+        <motion.div
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="bg-white/5 backdrop-blur border border-white/10 rounded-xl p-4"
+        >
+          <p className="text-slate-400 text-sm font-semibold mb-4 uppercase tracking-wider">
+            Recently Recognized ({recognizingStudents.length})
+          </p>
 
-      {/* Empty State */}
-      {recognizedStudents.length === 0 && isRecognizing && (
-        <div className="bg-white rounded-lg shadow-lg p-8 text-center">
-          <p className="text-gray-600">Scanning for faces...</p>
-          <p className="text-sm text-gray-500 mt-2">Students will appear here when recognized</p>
-        </div>
+          <div className="space-y-2 max-h-48 overflow-y-auto">
+            <AnimatePresence>
+              {recognizingStudents.map((student, index) => (
+                <motion.div
+                  key={student.student_id}
+                  initial={{ opacity: 0, x: -20 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={{ opacity: 0, x: 20 }}
+                  transition={{ delay: index * 0.05 }}
+                  className="flex items-center justify-between p-3 bg-gradient-to-r from-emerald-500/10 to-teal-500/10 border border-emerald-500/20 rounded-lg hover:border-emerald-500/50 transition-all"
+                >
+                  <div className="flex-1">
+                    <p className="text-white font-medium text-sm">
+                      {student.student_name || student.student_id}
+                    </p>
+                    <p className="text-slate-400 text-xs">
+                      ID: {student.student_id}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <div className="w-16 bg-white/10 rounded-full h-1.5 overflow-hidden">
+                      <motion.div
+                        initial={{ width: 0 }}
+                        animate={{
+                          width: `${(student.confidence_score || 0) * 100}%`,
+                        }}
+                        transition={{ duration: 0.5 }}
+                        className="h-full bg-gradient-to-r from-emerald-500 to-teal-600"
+                      />
+                    </div>
+                    <span className="text-emerald-400 font-semibold text-sm whitespace-nowrap">
+                      {((student.confidence_score || 0) * 100).toFixed(0)}%
+                    </span>
+                  </div>
+                </motion.div>
+              ))}
+            </AnimatePresence>
+          </div>
+        </motion.div>
       )}
     </div>
   );

@@ -65,7 +65,7 @@ function CameraAuth({ onSuccess, onError, loading = false }) {
   // ============ SEND FRAME TO BACKEND ============
   const sendFrameToBackend = async (imageData) => {
     try {
-      const response = await fetch("/api/auth/face-check", {
+      const response = await fetch("http://localhost:8000/api/auth/face-login", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -77,7 +77,8 @@ function CameraAuth({ onSuccess, onError, loading = false }) {
 
       const data = await response.json();
 
-      if (data.user_found && data.token) {
+      // Check if face was recognized and user logged in
+      if (response.ok && data.token) {
         console.log("✅ Face recognized!");
         console.log("✅ Attendance marked!");
 
@@ -91,14 +92,15 @@ function CameraAuth({ onSuccess, onError, loading = false }) {
         }
 
         // Store token and user info
-        localStorage.setItem("token", data.token);
-        localStorage.setItem("accessToken", data.token);
+        localStorage.setItem("token", data.token || data.access_token);
+        localStorage.setItem("accessToken", data.token || data.access_token);
         localStorage.setItem(
           "user",
           JSON.stringify({
             name: data.name,
             email: data.email,
-            user_id: data.user_id,
+            user_id: data.user_id || data.student_id,
+            role: data.role,
           }),
         );
 
@@ -111,7 +113,8 @@ function CameraAuth({ onSuccess, onError, loading = false }) {
         }, 2000);
 
         return true;
-      } else if (!data.user_found) {
+      } else if (!response.ok && response.status === 401) {
+        // Face not recognized
         console.log("📸 Unknown face - ready to register");
         // Show register button if we have enough frames
         if (registrationFrames.length >= 5) {
@@ -119,6 +122,7 @@ function CameraAuth({ onSuccess, onError, loading = false }) {
         }
         return false;
       }
+      return false;
     } catch (err) {
       const errorMsg = err.message || "";
       if (!errorMsg.includes("No face")) {
@@ -222,51 +226,52 @@ function CameraAuth({ onSuccess, onError, loading = false }) {
     setError("");
 
     try {
-      const response = await fetch("/api/auth/register-face", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          name: userName,
-          email: userEmail,
-          frames: registrationFrames.slice(-10), // Last 10 frames
-        }),
-      });
+       const response = await fetch("http://localhost:8000/api/auth/register-face", {
+         method: "POST",
+         headers: {
+           "Content-Type": "application/json",
+         },
+         body: JSON.stringify({
+           name: userName,
+           email: userEmail,
+           frames: registrationFrames.slice(-10), // Last 10 frames
+         }),
+       });
 
-      const data = await response.json();
+       const data = await response.json();
 
-      if (!response.ok) {
-        setError(data.detail || "Registration failed");
-        setRegistering(false);
-        return;
-      }
+       if (!response.ok) {
+         setError(data.detail || "Registration failed");
+         setRegistering(false);
+         return;
+       }
 
-      if (data && data.token) {
-        console.log("✅ User registered successfully!");
-        console.log("✅ Attendance marked!");
+       if (data && (data.token || data.access_token)) {
+         console.log("✅ User registered successfully!");
+         console.log("✅ Attendance marked!");
 
-        setSuccessMessage(
-          "👤 User Registered Successfully\n🎓 Attendance Marked\nLogging in...",
-        );
+         setSuccessMessage(
+           "👤 User Registered Successfully\n🎓 Attendance Marked\nLogging in...",
+         );
 
-        // Stop camera
-        if (stream) {
-          stream.getTracks().forEach((track) => track.stop());
-        }
+         // Stop camera
+         if (stream) {
+           stream.getTracks().forEach((track) => track.stop());
+         }
 
-        // Store token and user info
-        localStorage.setItem("token", data.token);
-        localStorage.setItem("accessToken", data.token);
-        localStorage.setItem(
-          "user",
-          JSON.stringify({
-            user_id: data.user_id,
-            name: data.name,
-            email: data.email,
-            role: data.role || "student",
-          }),
-        );
+         // Store token and user info
+         const authToken = data.token || data.access_token;
+         localStorage.setItem("token", authToken);
+         localStorage.setItem("accessToken", authToken);
+         localStorage.setItem(
+           "user",
+           JSON.stringify({
+             user_id: data.user_id,
+             name: data.name,
+             email: data.email,
+             role: data.role || "student",
+           }),
+         );
 
         setShowRegisterBtn(false);
         setAttendanceMarked(true);
